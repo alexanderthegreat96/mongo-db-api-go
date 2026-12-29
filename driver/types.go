@@ -20,6 +20,7 @@ type MongoDBHandler struct {
 	query          map[string]any
 	aggregateQuery bson.A
 	multipleWheres bool
+	filterErr      error // first condition that could not be applied
 	host           string
 	port           string
 	dbName         string

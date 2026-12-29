@@ -9,9 +9,17 @@ import (
 	"testing"
 
 	"github.com/alexanderthegreat96/mongo-db-api-go/driver"
-	"github.com/alexanderthegreat96/mongo-db-api-go/responses"
 	"github.com/gin-gonic/gin"
 )
+
+func mustParseQuery(t *testing.T, query string, autoConvert bool) [][]any {
+	t.Helper()
+	parsed, err := driver.ParseQuery(query, autoConvert)
+	if err != nil {
+		t.Fatalf("ParseQuery(%q): %v", query, err)
+	}
+	return parsed
+}
 
 type MockMongoDBHandler struct {
 	MockListDatabasesResult   driver.MongoDatabaseListResult
@@ -228,7 +236,7 @@ func TestApiKeyMiddlewareValidKey(t *testing.T) {
 	})
 
 	req, _ := http.NewRequest("GET", "/test", nil)
-	req.Header.Set("api_key", "secret123")
+	req.Header.Set("X-Api-Key", "secret123")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -247,7 +255,7 @@ func TestApiKeyMiddlewareInvalidKey(t *testing.T) {
 	})
 
 	req, _ := http.NewRequest("GET", "/test", nil)
-	req.Header.Set("api_key", "wrong_key")
+	req.Header.Set("X-Api-Key", "wrong_key")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -291,7 +299,7 @@ func TestApiKeyMiddlewareMultipleRequests(t *testing.T) {
 
 	// Valid request
 	req1, _ := http.NewRequest("GET", "/test", nil)
-	req1.Header.Set("api_key", "secret123")
+	req1.Header.Set("X-Api-Key", "secret123")
 	w1 := httptest.NewRecorder()
 	router.ServeHTTP(w1, req1)
 	if w1.Code != 200 {
@@ -300,7 +308,7 @@ func TestApiKeyMiddlewareMultipleRequests(t *testing.T) {
 
 	// Invalid request
 	req2, _ := http.NewRequest("GET", "/test", nil)
-	req2.Header.Set("api_key", "wrong")
+	req2.Header.Set("X-Api-Key", "wrong")
 	w2 := httptest.NewRecorder()
 	router.ServeHTTP(w2, req2)
 	if w2.Code != 401 {
@@ -327,7 +335,7 @@ func TestListDatabasesEndpointSuccess(t *testing.T) {
 
 	router.GET("/db/databases", func(c *gin.Context) {
 		// Simulate successful MongoDB response
-		c.JSON(200, responses.DatabaseListResponse{
+		c.JSON(200, DatabaseListResponse{
 			Status:    true,
 			Databases: []string{"test_db", "admin", "config"},
 		})
@@ -341,7 +349,7 @@ func TestListDatabasesEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.DatabaseListResponse
+	var response DatabaseListResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if !response.Status {
@@ -361,7 +369,7 @@ func TestListDatabasesEndpointError(t *testing.T) {
 	router.Use(apiKeyMiddleware(""))
 
 	router.GET("/db/databases", func(c *gin.Context) {
-		c.JSON(500, responses.GenericErrorResponse{
+		c.JSON(500, GenericErrorResponse{
 			Code:   500,
 			Status: false,
 			Error:  "Connection refused",
@@ -376,7 +384,7 @@ func TestListDatabasesEndpointError(t *testing.T) {
 		t.Errorf("Expected 500, got %d", w.Code)
 	}
 
-	var response responses.GenericErrorResponse
+	var response GenericErrorResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if response.Status {
@@ -394,7 +402,7 @@ func TestDropDatabaseEndpointSuccess(t *testing.T) {
 
 	router.DELETE("/db/:db_name/delete", func(c *gin.Context) {
 		dbName := c.Param("db_name")
-		c.JSON(200, responses.DeleteDatabaseSuccessResponse{
+		c.JSON(200, DeleteDatabaseSuccessResponse{
 			Status:  true,
 			Message: "Database: " + dbName + " has been deleted!",
 		})
@@ -408,7 +416,7 @@ func TestDropDatabaseEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.DeleteDatabaseSuccessResponse
+	var response DeleteDatabaseSuccessResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if !response.Status {
@@ -425,7 +433,7 @@ func TestDropDatabaseEndpointError(t *testing.T) {
 	router.Use(apiKeyMiddleware(""))
 
 	router.DELETE("/db/:db_name/delete", func(c *gin.Context) {
-		c.JSON(500, responses.GenericErrorResponse{
+		c.JSON(500, GenericErrorResponse{
 			Code:     500,
 			Status:   false,
 			Error:    "Database not found",
@@ -448,7 +456,7 @@ func TestListCollectionsEndpointSuccess(t *testing.T) {
 	router.Use(apiKeyMiddleware(""))
 
 	router.GET("/db/:db_name/tables", func(c *gin.Context) {
-		c.JSON(200, responses.TablesInDatabaseResponse{
+		c.JSON(200, TablesInDatabaseResponse{
 			Status: true,
 			Tables: []string{"users", "posts", "comments"},
 		})
@@ -462,7 +470,7 @@ func TestListCollectionsEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.TablesInDatabaseResponse
+	var response TablesInDatabaseResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if !response.Status {
@@ -480,7 +488,7 @@ func TestDropTableEndpointSuccess(t *testing.T) {
 
 	router.DELETE("/db/:db_name/:table_name/delete", func(c *gin.Context) {
 		tableName := c.Param("table_name")
-		c.JSON(200, responses.WipeTableInDatabaseResponse{
+		c.JSON(200, WipeTableInDatabaseResponse{
 			Status:  true,
 			Message: "Table / collection: " + tableName + ", dropped!",
 		})
@@ -494,7 +502,7 @@ func TestDropTableEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.WipeTableInDatabaseResponse
+	var response WipeTableInDatabaseResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if !response.Status {
@@ -519,13 +527,13 @@ func TestSelectEndpointSuccess(t *testing.T) {
 			{"_id": "2", "name": "Jane", "age": 25},
 		}
 
-		c.JSON(200, responses.SelectResultsResponse{
+		c.JSON(200, SelectResultsResponse{
 			Status:   true,
 			Code:     200,
 			Database: dbName,
 			Table:    tableName,
 			Count:    2,
-			Pagination: responses.SelectResultsPaginationResponse{
+			Pagination: SelectResultsPaginationResponse{
 				TotalPages:  1,
 				CurrentPage: 1,
 				NextPage:    0,
@@ -545,7 +553,7 @@ func TestSelectEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.SelectResultsResponse
+	var response SelectResultsResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if !response.Status {
@@ -574,10 +582,10 @@ func TestSelectEndpointWithPagination(t *testing.T) {
 		_ = c.DefaultQuery("page", "1")
 		_ = c.DefaultQuery("per_page", "10")
 
-		c.JSON(200, responses.SelectResultsResponse{
+		c.JSON(200, SelectResultsResponse{
 			Status: true,
 			Code:   200,
-			Pagination: responses.SelectResultsPaginationResponse{
+			Pagination: SelectResultsPaginationResponse{
 				TotalPages:  5,
 				CurrentPage: 2,
 				NextPage:    3,
@@ -597,7 +605,7 @@ func TestSelectEndpointWithPagination(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.SelectResultsResponse
+	var response SelectResultsResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if response.Pagination.CurrentPage != 2 {
@@ -617,7 +625,7 @@ func TestSelectEndpointEmpty(t *testing.T) {
 	router.Use(apiKeyMiddleware(""))
 
 	router.GET("/db/:db_name/:table_name/select", func(c *gin.Context) {
-		c.JSON(200, responses.SelectResultsResponse{
+		c.JSON(200, SelectResultsResponse{
 			Status:  true,
 			Code:    200,
 			Count:   0,
@@ -629,7 +637,7 @@ func TestSelectEndpointEmpty(t *testing.T) {
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
-	var response responses.SelectResultsResponse
+	var response SelectResultsResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if response.Count != 0 {
@@ -647,7 +655,7 @@ func TestFindByIdEndpointSuccess(t *testing.T) {
 
 	router.GET("/db/:db_name/:table_name/get/:mongo_id", func(c *gin.Context) {
 		mongoId := c.Param("mongo_id")
-		c.JSON(200, responses.SelectSingleResultResponse{
+		c.JSON(200, SelectSingleResultResponse{
 			Status:   true,
 			Code:     200,
 			Database: "testdb",
@@ -668,7 +676,7 @@ func TestFindByIdEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.SelectSingleResultResponse
+	var response SelectSingleResultResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if !response.Status {
@@ -686,7 +694,7 @@ func TestFindByIdEndpointNotFound(t *testing.T) {
 	router.Use(apiKeyMiddleware(""))
 
 	router.GET("/db/:db_name/:table_name/get/:mongo_id", func(c *gin.Context) {
-		c.JSON(404, responses.GenericErrorResponse{
+		c.JSON(404, GenericErrorResponse{
 			Code:   404,
 			Status: false,
 			Error:  "Document not found",
@@ -712,7 +720,7 @@ func TestInsertEndpointSuccess(t *testing.T) {
 		payload := c.Request.Form.Get("payload")
 
 		if payload == "" {
-			c.JSON(400, responses.GenericErrorResponse{
+			c.JSON(400, GenericErrorResponse{
 				Code:   400,
 				Status: false,
 				Error:  "Failed to provide data under the key 'payload'",
@@ -720,7 +728,7 @@ func TestInsertEndpointSuccess(t *testing.T) {
 			return
 		}
 
-		c.JSON(200, responses.MongoOperationsResultResponse{
+		c.JSON(200, MongoOperationsResultResponse{
 			Code:      200,
 			Status:    true,
 			Database:  c.Param("db_name"),
@@ -741,7 +749,7 @@ func TestInsertEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.MongoOperationsResultResponse
+	var response MongoOperationsResultResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if !response.Status {
@@ -762,7 +770,7 @@ func TestInsertEndpointMissingPayload(t *testing.T) {
 		payload := c.Request.Form.Get("payload")
 
 		if payload == "" {
-			c.JSON(400, responses.GenericErrorResponse{
+			c.JSON(400, GenericErrorResponse{
 				Code:   400,
 				Status: false,
 				Error:  "Failed to provide data under the key 'payload'",
@@ -779,7 +787,7 @@ func TestInsertEndpointMissingPayload(t *testing.T) {
 		t.Errorf("Expected 400, got %d", w.Code)
 	}
 
-	var response responses.GenericErrorResponse
+	var response GenericErrorResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if response.Status {
@@ -797,7 +805,7 @@ func TestUpdateByIdEndpointSuccess(t *testing.T) {
 		payload := c.Request.Form.Get("payload")
 
 		if payload == "" {
-			c.JSON(400, responses.GenericErrorResponse{
+			c.JSON(400, GenericErrorResponse{
 				Code:   400,
 				Status: false,
 				Error:  "Failed to provide data under the key 'payload'",
@@ -805,7 +813,7 @@ func TestUpdateByIdEndpointSuccess(t *testing.T) {
 			return
 		}
 
-		c.JSON(200, responses.MongoOperationsResultResponse{
+		c.JSON(200, MongoOperationsResultResponse{
 			Code:      200,
 			Status:    true,
 			Operation: "update",
@@ -824,7 +832,7 @@ func TestUpdateByIdEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.MongoOperationsResultResponse
+	var response MongoOperationsResultResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if response.Operation != "update" {
@@ -842,7 +850,7 @@ func TestUpdateWhereEndpointSuccess(t *testing.T) {
 		payload := c.Request.Form.Get("payload")
 
 		if payload == "" {
-			c.JSON(400, responses.GenericErrorResponse{
+			c.JSON(400, GenericErrorResponse{
 				Code:   400,
 				Status: false,
 				Error:  "Failed to provide data under the key 'payload'",
@@ -850,7 +858,7 @@ func TestUpdateWhereEndpointSuccess(t *testing.T) {
 			return
 		}
 
-		c.JSON(200, responses.MongoOperationsResultResponse{
+		c.JSON(200, MongoOperationsResultResponse{
 			Code:      200,
 			Status:    true,
 			Operation: "update",
@@ -876,7 +884,7 @@ func TestDeleteByIdEndpointSuccess(t *testing.T) {
 	router.Use(apiKeyMiddleware(""))
 
 	router.DELETE("/db/:db_name/:table_name/delete/:mongo_id", func(c *gin.Context) {
-		c.JSON(200, responses.MongoOperationsResultResponse{
+		c.JSON(200, MongoOperationsResultResponse{
 			Code:      200,
 			Status:    true,
 			Operation: "delete",
@@ -892,7 +900,7 @@ func TestDeleteByIdEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.MongoOperationsResultResponse
+	var response MongoOperationsResultResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if response.Operation != "delete" {
@@ -906,7 +914,7 @@ func TestDeleteWhereEndpointSuccess(t *testing.T) {
 	router.Use(apiKeyMiddleware(""))
 
 	router.DELETE("/db/:db_name/:table_name/delete-where", func(c *gin.Context) {
-		c.JSON(200, responses.MongoOperationsResultResponse{
+		c.JSON(200, MongoOperationsResultResponse{
 			Code:      200,
 			Status:    true,
 			Operation: "delete",
@@ -929,7 +937,7 @@ func TestCountEndpointSuccess(t *testing.T) {
 	router.Use(apiKeyMiddleware(""))
 
 	router.GET("/db/:db_name/:table_name/count", func(c *gin.Context) {
-		c.JSON(200, responses.CountResultsResponse{
+		c.JSON(200, CountResultsResponse{
 			Status:   true,
 			Code:     200,
 			Database: "testdb",
@@ -946,7 +954,7 @@ func TestCountEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.CountResultsResponse
+	var response CountResultsResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if !response.Status {
@@ -967,7 +975,7 @@ func TestCustomQueryEndpointSuccess(t *testing.T) {
 		payload := c.Request.Form.Get("payload")
 
 		if payload == "" {
-			c.JSON(400, responses.GenericErrorResponse{
+			c.JSON(400, GenericErrorResponse{
 				Code:   400,
 				Status: false,
 				Error:  "Failed to provide data under the key 'payload'",
@@ -975,7 +983,7 @@ func TestCustomQueryEndpointSuccess(t *testing.T) {
 			return
 		}
 
-		c.JSON(200, responses.SelectResultsResponse{
+		c.JSON(200, SelectResultsResponse{
 			Status: true,
 			Code:   200,
 			Count:  1,
@@ -996,7 +1004,7 @@ func TestCustomQueryEndpointSuccess(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 
-	var response responses.SelectResultsResponse
+	var response SelectResultsResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if response.Count != 1 {
@@ -1015,7 +1023,7 @@ func TestCustomQueryEndpointAsPipeline(t *testing.T) {
 		payload := c.Request.Form.Get("payload")
 
 		if payload == "" {
-			c.JSON(400, responses.GenericErrorResponse{
+			c.JSON(400, GenericErrorResponse{
 				Code:   400,
 				Status: false,
 				Error:  "Failed to provide data under the key 'payload'",
@@ -1025,7 +1033,7 @@ func TestCustomQueryEndpointAsPipeline(t *testing.T) {
 
 		// Verify as_pipeline was passed
 		if asPipeline != "true" {
-			c.JSON(400, responses.GenericErrorResponse{
+			c.JSON(400, GenericErrorResponse{
 				Code:   400,
 				Status: false,
 				Error:  "Expected as_pipeline=true",
@@ -1033,7 +1041,7 @@ func TestCustomQueryEndpointAsPipeline(t *testing.T) {
 			return
 		}
 
-		c.JSON(200, responses.SelectResultsResponse{
+		c.JSON(200, SelectResultsResponse{
 			Status: true,
 			Code:   200,
 			Count:  5,
@@ -1057,7 +1065,7 @@ func TestCustomQueryEndpointAsPipeline(t *testing.T) {
 // ============================================================================
 
 func TestParseQuerySimpleEquality(t *testing.T) {
-	result := driver.ParseQuery("name,=,John", true)
+	result := mustParseQuery(t, "name,=,John", true)
 
 	if len(result) != 1 {
 		t.Fatalf("Expected 1 query condition, got %d", len(result))
@@ -1075,7 +1083,7 @@ func TestParseQuerySimpleEquality(t *testing.T) {
 }
 
 func TestParseQueryMultipleConditions(t *testing.T) {
-	result := driver.ParseQuery("name,=,John|age,>,25", true)
+	result := mustParseQuery(t, "name,=,John|age,>,25", true)
 
 	if len(result) != 2 {
 		t.Fatalf("Expected 2 query conditions, got %d", len(result))
@@ -1099,7 +1107,7 @@ func TestParseQueryMultipleConditions(t *testing.T) {
 }
 
 func TestParseQueryWithAutoConvert(t *testing.T) {
-	result := driver.ParseQuery("age,=,30", true)
+	result := mustParseQuery(t, "age,=,30", true)
 
 	if len(result) != 1 {
 		t.Fatalf("Expected 1 query condition, got %d", len(result))
@@ -1114,7 +1122,7 @@ func TestParseQueryWithAutoConvert(t *testing.T) {
 }
 
 func TestParseQueryBetweenOperator(t *testing.T) {
-	result := driver.ParseQuery("age,between,[18:65]", true)
+	result := mustParseQuery(t, "age,between,[18:65]", true)
 
 	if len(result) != 1 {
 		t.Fatalf("Expected 1 query condition, got %d", len(result))
@@ -1169,7 +1177,7 @@ func TestParseSortDefaultAsc(t *testing.T) {
 }
 
 func TestParseQueryLikeOperator(t *testing.T) {
-	result := driver.ParseQuery("name,like,John", true)
+	result := mustParseQuery(t, "name,like,John", true)
 
 	if len(result) != 1 {
 		t.Fatalf("Expected 1 query condition, got %d", len(result))
@@ -1182,13 +1190,13 @@ func TestParseQueryLikeOperator(t *testing.T) {
 
 func TestParseQueryNotEqualOperators(t *testing.T) {
 	// Test != operator
-	result1 := driver.ParseQuery("status,!=,inactive", true)
+	result1 := mustParseQuery(t, "status,!=,inactive", true)
 	if len(result1) != 1 || result1[0][1] != "!=" {
 		t.Errorf("Expected operator=!=, got %v", result1[0][1])
 	}
 
 	// Test <> operator
-	result2 := driver.ParseQuery("status,<>,deleted", true)
+	result2 := mustParseQuery(t, "status,<>,deleted", true)
 	if len(result2) != 1 || result2[0][1] != "<>" {
 		t.Errorf("Expected operator=<>, got %v", result2[0][1])
 	}
@@ -1206,7 +1214,7 @@ func TestParseQueryComparisonOperators(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		result := driver.ParseQuery(tt.query, true)
+		result := mustParseQuery(t, tt.query, true)
 		if len(result) != 1 {
 			t.Errorf("Query %s: Expected 1 condition, got %d", tt.query, len(result))
 			continue
@@ -1298,7 +1306,7 @@ func TestInvalidJsonPayload(t *testing.T) {
 		var data interface{}
 		err := json.Unmarshal([]byte(payload), &data)
 		if err != nil {
-			c.JSON(400, responses.GenericErrorResponse{
+			c.JSON(400, GenericErrorResponse{
 				Code:   400,
 				Status: false,
 				Error:  "Invalid JSON: " + err.Error(),
@@ -1320,7 +1328,7 @@ func TestInvalidJsonPayload(t *testing.T) {
 		t.Errorf("Expected 400 for invalid JSON, got %d", w.Code)
 	}
 
-	var response responses.GenericErrorResponse
+	var response GenericErrorResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if !strings.Contains(response.Error, "Invalid JSON") {
@@ -1442,7 +1450,7 @@ func TestCorrectHttpMethods(t *testing.T) {
 func TestParseQueryMultipleFieldsAND(t *testing.T) {
 	// Test multiple fields with AND conditions: name=John AND age>25 AND status=active
 	query := "name,=,John|age,>,25|status,=,active"
-	result := driver.ParseQuery(query, true)
+	result := mustParseQuery(t, query, true)
 
 	if len(result) != 3 {
 		t.Fatalf("Expected 3 query conditions, got %d", len(result))
@@ -1471,7 +1479,7 @@ func TestParseQueryMultipleFieldsAND(t *testing.T) {
 func TestParseQueryComplexUserSearch(t *testing.T) {
 	// Realistic user search: find users in age range, with specific role, created after date
 	query := "age,>=,18|age,<=,65|role,=,admin|verified,=,true"
-	result := driver.ParseQuery(query, true)
+	result := mustParseQuery(t, query, true)
 
 	if len(result) != 4 {
 		t.Fatalf("Expected 4 query conditions, got %d", len(result))
@@ -1507,7 +1515,7 @@ func TestParseQueryComplexUserSearch(t *testing.T) {
 func TestParseQueryMixedOperators(t *testing.T) {
 	// Mix of different operators on different fields
 	query := "name,like,John|status,!=,deleted|price,between,[10:100]|category,=,electronics"
-	result := driver.ParseQuery(query, true)
+	result := mustParseQuery(t, query, true)
 
 	if len(result) != 4 {
 		t.Fatalf("Expected 4 query conditions, got %d", len(result))
@@ -1537,7 +1545,7 @@ func TestParseQueryMixedOperators(t *testing.T) {
 func TestParseQueryProductSearch(t *testing.T) {
 	// E-commerce product search: category, price range, in stock, rating
 	query := "category,=,laptops|price,>=,500|price,<=,2000|in_stock,=,true|rating,>,4"
-	result := driver.ParseQuery(query, true)
+	result := mustParseQuery(t, query, true)
 
 	if len(result) != 5 {
 		t.Fatalf("Expected 5 query conditions, got %d", len(result))
@@ -1566,7 +1574,7 @@ func TestParseQueryProductSearch(t *testing.T) {
 func TestParseQueryWithNullValues(t *testing.T) {
 	// Test querying for null/missing fields
 	query := "deleted_at,=,null|status,!=,null"
-	result := driver.ParseQuery(query, true)
+	result := mustParseQuery(t, query, true)
 
 	if len(result) != 2 {
 		t.Fatalf("Expected 2 query conditions, got %d", len(result))
@@ -1589,7 +1597,7 @@ func TestParseQueryWithNullValues(t *testing.T) {
 func TestParseQueryWithFloats(t *testing.T) {
 	// Test queries with floating point values
 	query := "latitude,>=,40.7128|longitude,<=,-74.0060|radius,=,10.5"
-	result := driver.ParseQuery(query, true)
+	result := mustParseQuery(t, query, true)
 
 	if len(result) != 3 {
 		t.Fatalf("Expected 3 query conditions, got %d", len(result))
@@ -1623,7 +1631,7 @@ func TestSelectEndpointWithQueryAndFilters(t *testing.T) {
 		capturedSort = c.Query("sort")
 		capturedGroupBy = c.Query("group_by")
 
-		c.JSON(200, responses.SelectResultsResponse{
+		c.JSON(200, SelectResultsResponse{
 			Status:  true,
 			Code:    200,
 			Count:   5,
@@ -1673,7 +1681,7 @@ func TestSelectEndpointWithComplexFiltering(t *testing.T) {
 		capturedQueryAnd = c.Query("query_and")
 
 		// Parse the query and verify
-		parsedQuery := driver.ParseQuery(capturedQueryAnd, true)
+		parsedQuery := mustParseQuery(t, capturedQueryAnd, true)
 
 		c.JSON(200, gin.H{
 			"status":            true,
@@ -1710,7 +1718,7 @@ func TestCountEndpointWithQuery(t *testing.T) {
 	router.GET("/db/:db_name/:table_name/count", func(c *gin.Context) {
 		capturedQueryAnd = c.Query("query_and")
 
-		c.JSON(200, responses.CountResultsResponse{
+		c.JSON(200, CountResultsResponse{
 			Status: true,
 			Code:   200,
 			Count:  42,
@@ -1727,7 +1735,7 @@ func TestCountEndpointWithQuery(t *testing.T) {
 		t.Errorf("Expected query 'status,=,active|verified,=,true', got '%s'", capturedQueryAnd)
 	}
 
-	var response responses.CountResultsResponse
+	var response CountResultsResponse
 	json.Unmarshal(w.Body.Bytes(), &response)
 
 	if response.Count != 42 {
@@ -1746,9 +1754,9 @@ func TestDeleteWhereWithMultipleConditions(t *testing.T) {
 		capturedQueryAnd = c.Query("query_and")
 
 		// Parse and verify conditions
-		parsed := driver.ParseQuery(capturedQueryAnd, true)
+		parsed := mustParseQuery(t, capturedQueryAnd, true)
 
-		c.JSON(200, responses.MongoOperationsResultResponse{
+		c.JSON(200, MongoOperationsResultResponse{
 			Status:    true,
 			Code:      200,
 			Operation: "delete",
@@ -1772,7 +1780,7 @@ func TestDeleteWhereWithMultipleConditions(t *testing.T) {
 	}
 
 	// Verify it parses to 3 conditions
-	parsed := driver.ParseQuery(capturedQueryAnd, true)
+	parsed := mustParseQuery(t, capturedQueryAnd, true)
 	if len(parsed) != 3 {
 		t.Errorf("Expected 3 conditions, got %d", len(parsed))
 	}
@@ -1792,11 +1800,11 @@ func TestUpdateWhereWithMultipleConditions(t *testing.T) {
 		c.Request.ParseForm()
 		payload := c.Request.Form.Get("payload")
 		if payload == "" {
-			c.JSON(400, responses.GenericErrorResponse{Status: false, Error: "Missing payload"})
+			c.JSON(400, GenericErrorResponse{Status: false, Error: "Missing payload"})
 			return
 		}
 
-		c.JSON(200, responses.MongoOperationsResultResponse{
+		c.JSON(200, MongoOperationsResultResponse{
 			Status:    true,
 			Code:      200,
 			Operation: "update",
@@ -1818,13 +1826,13 @@ func TestUpdateWhereWithMultipleConditions(t *testing.T) {
 	}
 
 	// Verify AND conditions
-	parsedAnd := driver.ParseQuery(capturedQueryAnd, true)
+	parsedAnd := mustParseQuery(t, capturedQueryAnd, true)
 	if len(parsedAnd) != 2 {
 		t.Errorf("Expected 2 AND conditions, got %d", len(parsedAnd))
 	}
 
 	// Verify OR conditions
-	parsedOr := driver.ParseQuery(capturedQueryOr, true)
+	parsedOr := mustParseQuery(t, capturedQueryOr, true)
 	if len(parsedOr) != 2 {
 		t.Errorf("Expected 2 OR conditions, got %d", len(parsedOr))
 	}
@@ -1833,7 +1841,7 @@ func TestUpdateWhereWithMultipleConditions(t *testing.T) {
 func TestParseQueryWithSpecialCharacters(t *testing.T) {
 	// Test with email addresses and URLs
 	query := "email,=,user@example.com|website,like,https"
-	result := driver.ParseQuery(query, true)
+	result := mustParseQuery(t, query, true)
 
 	if len(result) != 2 {
 		t.Fatalf("Expected 2 conditions, got %d", len(result))
@@ -1847,7 +1855,7 @@ func TestParseQueryWithSpecialCharacters(t *testing.T) {
 func TestParseQueryNestedFieldNames(t *testing.T) {
 	// Test with dot notation for nested fields (MongoDB style)
 	query := "address.city,=,NewYork|profile.settings.theme,=,dark"
-	result := driver.ParseQuery(query, true)
+	result := mustParseQuery(t, query, true)
 
 	if len(result) != 2 {
 		t.Fatalf("Expected 2 conditions, got %d", len(result))
@@ -1875,10 +1883,10 @@ func TestSelectWithSortAndPagination(t *testing.T) {
 		capturedSort = c.Query("sort")
 		_ = c.Query("query_and")
 
-		c.JSON(200, responses.SelectResultsResponse{
+		c.JSON(200, SelectResultsResponse{
 			Status: true,
 			Code:   200,
-			Pagination: responses.SelectResultsPaginationResponse{
+			Pagination: SelectResultsPaginationResponse{
 				CurrentPage: 3,
 				PerPage:     50,
 				TotalPages:  10,
@@ -1943,7 +1951,7 @@ func TestSelectWithGroupByAndInnerPagination(t *testing.T) {
 	}
 
 	// Verify query parses
-	parsed := driver.ParseQuery(capturedQueryAnd, true)
+	parsed := mustParseQuery(t, capturedQueryAnd, true)
 	if len(parsed) != 2 {
 		t.Errorf("Expected 2 query conditions, got %d", len(parsed))
 	}

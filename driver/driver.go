@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/alexanderthegreat96/envparser/v2"
+	"github.com/alexanderthegreat96/mongo-db-api-go/config"
 	"github.com/emirpasic/gods/maps/linkedhashmap"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -21,36 +21,11 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-func MongoDB() *MongoDBHandler {
+func MongoDB(cfg *config.Config) *MongoDBHandler {
 	logger := log.New(os.Stdout, "[MONGO-DB-DRIVER]: ", log.Ldate|log.Ltime)
-	env := envparser.NewEnvParser(
-		envparser.WithFilename(".env"),
-		envparser.WithRootPath(true),
-	)
-	if err := env.GetError(); err != "" {
-		logger.Fatalf("Failed loading .env: %s", err)
-	}
-
-	rawHost, _ := env.GetValue("MONGO_DB_HOST", "string", "localhost")
-	rawPort, _ := env.GetValue("MONGO_DB_PORT", "string", "27017")
-	rawDBName, _ := env.GetValue("MONGO_DB_NAME", "string", "test")
-	rawTableName, _ := env.GetValue("MONGO_DB_TABLE", "string", "test")
-	rawUsername, _ := env.GetValue("MONGO_DB_USERNAME", "string", "admin")
-	rawPassword, _ := env.GetValue("MONGO_DB_PASSWORD", "string", "admin")
-	rawUseTimestamps, _ := env.GetValue("HANDLER_USE_TIMESTAMPS", "bool", true)
-	rawDebug, _ := env.GetValue("HANDLER_DEBUG", "bool", false)
-
-	host := rawHost.(string)
-	port := rawPort.(string)
-	dbName := rawDBName.(string)
-	tableName := rawTableName.(string)
-	username := rawUsername.(string)
-	password := rawPassword.(string)
-	useTimestamps := rawUseTimestamps.(bool)
-	debug := rawDebug.(bool)
 
 	return &MongoDBHandler{
-		debug:          debug,
+		debug:          cfg.Debug(),
 		limit:          0,
 		perPage:        10,
 		page:           1,
@@ -59,13 +34,13 @@ func MongoDB() *MongoDBHandler {
 		aggregateQuery: []any{},
 		multipleWheres: false,
 
-		host:          host,
-		port:          port,
-		dbName:        dbName,
-		tableName:     tableName,
-		username:      username,
-		password:      password,
-		useTimestamps: useTimestamps,
+		host:          cfg.MongoHost(),
+		port:          cfg.MongoPort(),
+		dbName:        cfg.MongoDatabase(),
+		tableName:     cfg.MongoTable(),
+		username:      cfg.MongoUsername(),
+		password:      cfg.MongoPassword(),
+		useTimestamps: cfg.UseTimestamps(),
 
 		timeNow:    time.Now(),
 		client:     nil,
@@ -73,6 +48,23 @@ func MongoDB() *MongoDBHandler {
 		collection: nil,
 		logger:     logger,
 	}
+}
+
+// NewSession returns a handler with its own query state that shares the
+// underlying client. The builder methods modify the handler, so concurrent
+// requests must each use their own session. Connect the parent first
+// (CanConnectToMongo), otherwise every session opens its own client.
+func (mh *MongoDBHandler) NewSession() *MongoDBHandler {
+	session := *mh
+	session.limit = 0
+	session.page = 1
+	session.perPage = 10
+	session.innerPage = 0
+	session.innerPerPage = 0
+	session.timeNow = time.Now()
+	session.ResetQuery()
+	session.ResetSort()
+	return &session
 }
 
 func convertMongoID(id any) string {
@@ -104,8 +96,7 @@ func (mh *MongoDBHandler) getConnection() MongoError {
 			Username: mh.username,
 			Password: mh.password,
 		}).
-		SetMaxPoolSize(15).
-		SetSocketTimeout(3 * time.Second)
+		SetMaxPoolSize(15)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -151,13 +142,13 @@ func (mh *MongoDBHandler) Table(tableName string) *MongoDBHandler {
 }
 
 func (mh *MongoDBHandler) Page(page int) *MongoDBHandler {
-	mh.page = page
+	mh.page = max(page, 1)
 	return mh
 }
 
 func (mh *MongoDBHandler) PerPage(perPage int) *MongoDBHandler {
-	if perPage > 0 && perPage <= 300 {
-		mh.perPage = perPage
+	if perPage > 0 {
+		mh.perPage = min(perPage, maxPerPage)
 	}
 	return mh
 }
@@ -170,32 +161,69 @@ func (mh *MongoDBHandler) InnerPage(p int) *MongoDBHandler {
 	return mh
 }
 func (mh *MongoDBHandler) InnerPerPage(n int) *MongoDBHandler {
-	if n < 1 || n > 300 {
+	if n < 1 {
 		n = 10
 	}
-	mh.innerPerPage = n
+	mh.innerPerPage = min(n, maxPerPage)
 	return mh
 }
 
+// rejectFilter remembers a condition that could not be applied, so that the
+// query is refused instead of running with a wider filter than requested.
+func (mh *MongoDBHandler) rejectFilter(err error) *MongoDBHandler {
+	if mh.filterErr == nil {
+		mh.filterErr = err
+	}
+	return mh
+}
+
+// checkWriteFilter guards bulk updates and deletes against running unfiltered.
+func (mh *MongoDBHandler) checkWriteFilter() error {
+	if mh.filterErr != nil {
+		return mh.filterErr
+	}
+	if len(mh.query) == 0 {
+		return errors.New("a filter is required; to match every document use _id,exists,true")
+	}
+	return nil
+}
+
+func checkField(field string) error {
+	if field == "" || strings.HasPrefix(field, "$") {
+		return fmt.Errorf("invalid field name %q", field)
+	}
+	return nil
+}
+
+// normalizeIDValue turns hex strings into ObjectIDs. Other values are kept, as
+// collections may use custom ids.
+func normalizeIDValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		if objectID, err := primitive.ObjectIDFromHex(v); err == nil {
+			return objectID
+		}
+	case []any:
+		ids := make([]any, len(v))
+		for i, item := range v {
+			ids[i] = normalizeIDValue(item)
+		}
+		return ids
+	}
+	return value
+}
+
 func (mh *MongoDBHandler) Where(field string, operator string, value any) *MongoDBHandler {
+	if err := checkField(field); err != nil {
+		return mh.rejectFilter(err)
+	}
 	if field == "_id" {
-		strVal, ok := value.(string)
-		if !ok {
-			mh.logger.Println("Error: _id value must be a string")
-			return mh
-		}
-		objectID, err := primitive.ObjectIDFromHex(strVal)
-		if err != nil {
-			mh.logger.Printf("Error converting _id value: %s", err.Error())
-			return mh
-		}
-		value = objectID
+		value = normalizeIDValue(value)
 	}
 
 	mappedValue, err := MapOperators(operator, value)
 	if err != nil {
-		mh.logger.Printf("Error in operator mapping: %s", err.Error())
-		return mh
+		return mh.rejectFilter(err)
 	}
 
 	if mh.query == nil {
@@ -232,24 +260,16 @@ func (mh *MongoDBHandler) Where(field string, operator string, value any) *Mongo
 }
 
 func (mh *MongoDBHandler) OrWhere(field, operator string, value any) *MongoDBHandler {
+	if err := checkField(field); err != nil {
+		return mh.rejectFilter(err)
+	}
 	if field == "_id" {
-		strVal, ok := value.(string)
-		if !ok {
-			mh.logger.Println("Error: _id value must be a string")
-			return mh
-		}
-		objectID, err := primitive.ObjectIDFromHex(strVal)
-		if err != nil {
-			mh.logger.Printf("Error converting _id value: %s", err.Error())
-			return mh
-		}
-		value = objectID
+		value = normalizeIDValue(value)
 	}
 	orCondition := make(map[string]any)
 	mappedValue, err := MapOperators(operator, value)
 	if err != nil {
-		mh.logger.Printf("Error in operator mapping: %s", err.Error())
-		return mh
+		return mh.rejectFilter(err)
 	}
 	orCondition[field] = mappedValue
 
@@ -407,15 +427,6 @@ func (mh *MongoDBHandler) appendTimestampForCreatedAt(data map[string]any) map[s
 	return data
 }
 
-func chunkSlice(slice []map[string]any, chunkSize int) [][]map[string]any {
-	var chunks [][]map[string]any
-	for chunkSize < len(slice) {
-		slice, chunks = slice[chunkSize:], append(chunks, slice[0:chunkSize:chunkSize])
-	}
-	chunks = append(chunks, slice)
-	return chunks
-}
-
 func chunkInterfaceSlice(slice []any, chunkSize int) [][]any {
 	var chunks [][]any
 	for i := 0; i < len(slice); i += chunkSize {
@@ -426,25 +437,6 @@ func chunkInterfaceSlice(slice []any, chunkSize int) [][]any {
 		chunks = append(chunks, slice[i:end])
 	}
 	return chunks
-}
-
-func (mh *MongoDBHandler) insertChunk(ctx context.Context, chunk []map[string]any, wg *sync.WaitGroup, resultCh chan<- MongoOperationsResult, errCh chan<- MongoError) {
-	defer wg.Done()
-	var interfaceSlice []any
-	for _, item := range chunk {
-		if mh.useTimestamps {
-			if updated, ok := mh.appendTimestamps(item, "insert").(map[string]any); ok {
-				item = updated
-			}
-		}
-		interfaceSlice = append(interfaceSlice, item)
-	}
-	_, err := mh.collection.InsertMany(ctx, interfaceSlice)
-	if err != nil {
-		errCh <- mh.newMongoError(500, err.Error())
-		return
-	}
-	resultCh <- mh.newMongoOperations(200, true, "insert", "Chunk insert performed.")
 }
 
 func calculateBatchSize(totalRecords int, percentage float64) int {
@@ -465,89 +457,112 @@ func countRecords(data any) int {
 	}
 }
 
+// InsertTimeout is the time a whole insert may take, across all batches.
+const InsertTimeout = 60 * time.Second
+
+const (
+	insertBatchSize   = 300
+	insertConcurrency = 8 // leaves room in the connection pool for other requests
+	maxPerPage        = 300
+)
+
+// insertDocuments checks everything up front, so that a bad element cannot
+// leave the elements before it inserted.
+func insertDocuments(data any) ([]any, error) {
+	switch d := data.(type) {
+	case map[string]any:
+		if d != nil {
+			return []any{d}, nil
+		}
+	case []map[string]any:
+		documents := make([]any, len(d))
+		for i, item := range d {
+			documents[i] = item
+		}
+		return insertDocuments(documents)
+	case []any:
+		for i, item := range d {
+			if document, ok := item.(map[string]any); !ok || document == nil {
+				return nil, fmt.Errorf("element %d is not an object, nothing was inserted", i)
+			}
+		}
+		return d, nil
+	}
+	return nil, errors.New("unsupported data type")
+}
+
 func (mh *MongoDBHandler) Insert(data any) (MongoOperationsResult, MongoError) {
+	documents, err := insertDocuments(data)
+	if err != nil {
+		return MongoOperationsResult{}, mh.newMongoError(400, err.Error())
+	}
 	if err := mh.getConnection(); err.Error != "" {
 		return MongoOperationsResult{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	mh.appendTimestamps(documents, "insert")
+
+	ctx, cancel := context.WithTimeout(context.Background(), InsertTimeout)
 	defer cancel()
 
-	switch d := data.(type) {
-	case []map[string]any:
-		chunks := chunkSlice(d, 300)
-		var wg sync.WaitGroup
-		resultCh := make(chan MongoOperationsResult, len(chunks))
-		errCh := make(chan MongoError, len(chunks))
-		for _, chunk := range chunks {
-			wg.Add(1)
-			go mh.insertChunk(ctx, chunk, &wg, resultCh, errCh)
-		}
-		wg.Wait()
-		close(resultCh)
-		close(errCh)
-		for err := range errCh {
-			if err.Error != "" {
-				return MongoOperationsResult{}, err
+	inserted, err := mh.insertBatches(ctx, documents)
+	if err != nil {
+		message := err.Error()
+		if len(documents) > 1 {
+			// after a lost connection the server may have stored more than it confirmed
+			quantity := ""
+			if mongo.IsTimeout(err) || mongo.IsNetworkError(err) {
+				quantity = "at least "
 			}
+			message = fmt.Sprintf("%s%d of %d documents were inserted: %s", quantity, inserted, len(documents), message)
 		}
-		return mh.newMongoOperations(200, true, "insert", "All inserts performed."), MongoError{}
-	case map[string]any:
-		if mh.useTimestamps {
-			if updated, ok := mh.appendTimestamps(d, "insert").(map[string]any); ok {
-				d = updated
-			}
-		}
-		_, err := mh.collection.InsertOne(ctx, d)
-		if err != nil {
-			return MongoOperationsResult{}, mh.newMongoError(500, err.Error())
-		}
-		return mh.newMongoOperations(200, true, "insert", "Insert performed."), MongoError{}
-	case []any:
-		chunks := chunkInterfaceSlice(d, 300)
-		var wg sync.WaitGroup
-		resultCh := make(chan MongoOperationsResult, len(chunks))
-		errCh := make(chan MongoError, len(chunks))
-		for _, chunk := range chunks {
-			wg.Add(1)
-			go func(chunk []any) {
-				defer wg.Done()
-				var interfaceSlice []any
-				for _, item := range chunk {
-					itemMap, ok := item.(map[string]any)
-					if !ok {
-						errCh <- mh.newMongoError(400, "unsupported data type in array")
-						return
-					}
-					if mh.useTimestamps {
-						if updated, ok := mh.appendTimestamps(itemMap, "insert").(map[string]any); ok {
-							itemMap = updated
-						} else {
-							errCh <- mh.newMongoError(400, "failed to assert map after appending timestamps")
-							return
-						}
-					}
-					interfaceSlice = append(interfaceSlice, itemMap)
-				}
-				_, err := mh.collection.InsertMany(ctx, interfaceSlice)
-				if err != nil {
-					errCh <- mh.newMongoError(500, err.Error())
-				} else {
-					resultCh <- mh.newMongoOperations(200, true, "insert", "Insert performed.")
-				}
-			}(chunk)
-		}
-		wg.Wait()
-		close(resultCh)
-		close(errCh)
-		for err := range errCh {
-			if err.Error != "" {
-				return MongoOperationsResult{}, err
-			}
-		}
-		return mh.newMongoOperations(200, true, "insert", "All inserts performed."), MongoError{}
-	default:
-		return MongoOperationsResult{}, mh.newMongoError(400, "unsupported data type")
+		return MongoOperationsResult{}, mh.newMongoError(500, message)
 	}
+
+	if len(documents) == 1 {
+		return mh.newMongoOperations(200, true, "insert", "Insert performed."), MongoError{}
+	}
+	return mh.newMongoOperations(200, true, "insert", "All inserts performed."), MongoError{}
+}
+
+// insertBatches returns how many documents are known to be stored. After the
+// first failure no further batches are started; running ones finish.
+func (mh *MongoDBHandler) insertBatches(ctx context.Context, documents []any) (int64, error) {
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		inserted int64
+		firstErr error
+	)
+	failed := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return firstErr != nil
+	}
+
+	slots := make(chan struct{}, insertConcurrency)
+	for _, batch := range chunkInterfaceSlice(documents, insertBatchSize) {
+		slots <- struct{}{}
+		if failed() {
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			result, err := mh.collection.InsertMany(ctx, batch)
+
+			mu.Lock()
+			defer mu.Unlock()
+			if result != nil {
+				inserted += int64(len(result.InsertedIDs))
+			}
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}()
+	}
+	wg.Wait()
+	return inserted, firstErr
 }
 
 func (mh *MongoDBHandler) DropDatabase(dbName string) MongoError {
@@ -635,26 +650,34 @@ func (mh *MongoDBHandler) TotalCount() (int64, error) {
 
 func (mh *MongoDBHandler) AndAll(queryInput [][]any) *MongoDBHandler {
 	for _, item := range queryInput {
-		if len(item) >= 3 {
-			field, ok1 := item[0].(string)
-			operator, ok2 := item[1].(string)
-			if ok1 && ok2 {
-				mh.Where(field, operator, item[2])
-			}
+		if len(item) < 3 {
+			mh.rejectFilter(fmt.Errorf("invalid condition %v", item))
+			continue
 		}
+		field, ok1 := item[0].(string)
+		operator, ok2 := item[1].(string)
+		if !ok1 || !ok2 {
+			mh.rejectFilter(fmt.Errorf("invalid condition %v", item))
+			continue
+		}
+		mh.Where(field, operator, item[2])
 	}
 	return mh
 }
 
 func (mh *MongoDBHandler) OrAll(queryInput [][]any) *MongoDBHandler {
 	for _, item := range queryInput {
-		if len(item) >= 3 {
-			field, ok1 := item[0].(string)
-			operator, ok2 := item[1].(string)
-			if ok1 && ok2 {
-				mh.OrWhere(field, operator, item[2])
-			}
+		if len(item) < 3 {
+			mh.rejectFilter(fmt.Errorf("invalid condition %v", item))
+			continue
 		}
+		field, ok1 := item[0].(string)
+		operator, ok2 := item[1].(string)
+		if !ok1 || !ok2 {
+			mh.rejectFilter(fmt.Errorf("invalid condition %v", item))
+			continue
+		}
+		mh.OrWhere(field, operator, item[2])
 	}
 	return mh
 }
@@ -844,6 +867,9 @@ func maxInt(a, b int) int {
 }
 
 func (mh *MongoDBHandler) Find() (MongoResults, MongoError) {
+	if mh.filterErr != nil {
+		return MongoResults{}, mh.newMongoError(400, mh.filterErr.Error())
+	}
 	if mh.client == nil {
 		if err := mh.getConnection(); err.Error != "" {
 			return MongoResults{}, err
@@ -1063,6 +1089,9 @@ func (mh *MongoDBHandler) Find() (MongoResults, MongoError) {
 }
 
 func (mh *MongoDBHandler) Update(data any) (MongoOperationsResult, MongoError) {
+	if err := mh.checkWriteFilter(); err != nil {
+		return MongoOperationsResult{}, mh.newMongoError(400, err.Error())
+	}
 	if mh.client == nil {
 		if err := mh.getConnection(); err.Error != "" {
 			return MongoOperationsResult{}, err
@@ -1224,6 +1253,9 @@ func (mh *MongoDBHandler) DeleteById(recordId string) (MongoOperationsResult, Mo
 }
 
 func (mh *MongoDBHandler) Delete() (MongoOperationsResult, MongoError) {
+	if err := mh.checkWriteFilter(); err != nil {
+		return MongoOperationsResult{}, mh.newMongoError(400, err.Error())
+	}
 	if mh.client == nil {
 		if err := mh.getConnection(); err.Error != "" {
 			return MongoOperationsResult{}, err
@@ -1305,6 +1337,9 @@ func (mh *MongoDBHandler) ListCollections(dbName string) (MongoTablesListResult,
 }
 
 func (mh *MongoDBHandler) Count() (CountMongoResult, MongoError) {
+	if mh.filterErr != nil {
+		return CountMongoResult{}, mh.newMongoError(400, mh.filterErr.Error())
+	}
 	if mh.client == nil {
 		if err := mh.getConnection(); err.Error != "" {
 			return CountMongoResult{}, err
@@ -1317,7 +1352,7 @@ func (mh *MongoDBHandler) Count() (CountMongoResult, MongoError) {
 	if len(mh.aggregateQuery) == 0 {
 		count, err := mh.collection.CountDocuments(ctx, mh.query)
 		if err != nil {
-			return CountMongoResult{}, MongoError{Error: err.Error()}
+			return CountMongoResult{}, mh.newMongoError(500, err.Error())
 		}
 		q, _ := mh.Query()
 
@@ -1358,7 +1393,7 @@ func (mh *MongoDBHandler) Count() (CountMongoResult, MongoError) {
 
 	cursor, err := mh.collection.Aggregate(ctx, countPipe)
 	if err != nil {
-		return CountMongoResult{}, MongoError{Error: err.Error()}
+		return CountMongoResult{}, mh.newMongoError(500, err.Error())
 	}
 	defer func(cur *mongo.Cursor) {
 		if err := cur.Close(ctx); err != nil {
@@ -1372,17 +1407,17 @@ func (mh *MongoDBHandler) Count() (CountMongoResult, MongoError) {
 	var cr countResult
 	if cursor.Next(ctx) {
 		if err := cursor.Decode(&cr); err != nil {
-			return CountMongoResult{}, MongoError{Error: err.Error()}
+			return CountMongoResult{}, mh.newMongoError(500, err.Error())
 		}
 	}
 
 	if err := cursor.Err(); err != nil {
-		return CountMongoResult{}, MongoError{Error: err.Error()}
+		return CountMongoResult{}, mh.newMongoError(500, err.Error())
 	}
 
 	pipeJSON, err := json.Marshal(countPipe)
 	if err != nil {
-		return CountMongoResult{}, MongoError{Error: err.Error()}
+		return CountMongoResult{}, mh.newMongoError(500, err.Error())
 	}
 
 	return CountMongoResult{
@@ -1400,6 +1435,7 @@ func (mh *MongoDBHandler) ResetQuery() *MongoDBHandler {
 	mh.aggregateQuery = []any{}
 	mh.query = make(map[string]any)
 	mh.multipleWheres = false
+	mh.filterErr = nil
 	return mh
 }
 

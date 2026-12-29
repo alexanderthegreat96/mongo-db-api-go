@@ -1,4 +1,4 @@
-package responses
+package api
 
 type GenericErrorResponse struct {
 	Code     int    `json:"code"`

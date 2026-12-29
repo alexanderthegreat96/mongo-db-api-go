@@ -3,10 +3,11 @@ services:
     image: mongo:latest
     container_name: mongo-db-api-container
     ports:
-      - '${MONGO_CONTAINER_EXTERNAL_PORT:-27018}:27017'
+      # this machine only: MongoDB is not protected by API keys or rate limits
+      - '127.0.0.1:${MONGO_CONTAINER_EXTERNAL_PORT:-27018}:27017'
     environment:
-      MONGO_INITDB_ROOT_USERNAME: admin
-      MONGO_INITDB_ROOT_PASSWORD: admin
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_DB_USERNAME:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_DB_PASSWORD:-admin}
     volumes:
       #- ./databases/mongo:/data/db
       - mongo-db-data:/data/db
@@ -19,10 +20,30 @@ services:
     build:
       context: .
       dockerfile: ./Dockerfile
+    # lets a running insert finish
+    stop_grace_period: 70s
     ports:
-      - "${MONGO_API_EXTERNAL_PORT:-9874}:9777"
+      - "${MONGO_API_EXTERNAL_PORT:-9874}:${API_PORT:-9777}"
     environment:
-      - ENV_VAR=production
+      IS_DEV: ${IS_DEV:-false}
+      API_HOST: ${API_HOST:-0.0.0.0}
+      API_PORT: ${API_PORT:-9777}
+      API_KEY: ${API_KEY:-}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}
+      RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-100}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      WAIT_FOR_MONGO_ON_BOOT: ${WAIT_FOR_MONGO_ON_BOOT:-true}
+      WAIT_AT_BOOT: ${WAIT_AT_BOOT:-30}
+      HANDLER_USE_TIMESTAMPS: ${HANDLER_USE_TIMESTAMPS:-true}
+      HANDLER_DEBUG: ${HANDLER_DEBUG:-false}
+      MONGO_DB_HOST: ${MONGO_DB_HOST:-mongo-db-api-container}
+      MONGO_DB_PORT: ${MONGO_DB_PORT:-27017}
+      MONGO_DB_NAME: ${MONGO_DB_NAME:-test}
+      MONGO_DB_TABLE: ${MONGO_DB_TABLE:-test}
+      MONGO_DB_USERNAME: ${MONGO_DB_USERNAME:-admin}
+      MONGO_DB_PASSWORD: ${MONGO_DB_PASSWORD:-admin}
+    volumes:
+      - mongo-api-data:/app/mongo-api/data
     networks:
       - mongo-api-network
     depends_on:
@@ -33,3 +54,4 @@ networks:
     driver: bridge
 volumes:
   mongo-db-data:
+  mongo-api-data:

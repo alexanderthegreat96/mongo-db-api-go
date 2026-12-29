@@ -2,7 +2,7 @@
 
 A high-performance Go-based REST API for MongoDB that provides a unified interface for database operations. Capable of inserting millions of records in seconds through goroutines and retrieving data with full pagination, filtering, sorting, and aggregation support.
 
-[![Go Version](https://img.shields.io/badge/Go-1.17+-00ADD8?style=flat&logo=go)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat&logo=go)](https://go.dev/)
 [![MongoDB](https://img.shields.io/badge/MongoDB-4.4+-47A248?style=flat&logo=mongodb)](https://www.mongodb.com/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -40,6 +40,9 @@ cd mongo-db-api-go
 # Start with Docker Compose
 docker-compose up -d
 
+# Create an API key, clients send it in the "X-Api-Key" header
+docker-compose exec mongo-api-container ./mongo-api keys add my-client
+
 # API is now available at http://localhost:9874
 ```
 
@@ -53,7 +56,7 @@ docker-compose up -d
 docker-compose up -d
 ```
 
-This starts both MongoDB and the API server with default configuration.
+This builds the API image and starts it together with MongoDB. No `.env` file is needed; if there is one, Docker Compose takes its values from it. In that case `MONGO_DB_HOST` must be `mongo-db-api-container` to use the bundled MongoDB. The bundled MongoDB can only be reached from the same machine.
 
 ### Option 2: Manual Installation
 
@@ -65,6 +68,16 @@ go mod tidy
 go run main.go
 ```
 
+### Make Commands
+
+With `make` installed, `make` lists shortcuts for building, testing, managing API keys and the Docker stack, for example:
+
+```bash
+make up                       # start the Docker stack
+make api-key add NAME=my-bot  # create a key for it
+make check                    # format, vet and test
+```
+
 ### Building for Production
 
 The easiest way to build is using the included `build.sh` script, which compiles the application for **all major operating systems and architectures** in one command:
@@ -73,17 +86,7 @@ The easiest way to build is using the included `build.sh` script, which compiles
 ./build.sh
 ```
 
-This generates executables in the `/bin` directory:
-
-```
-bin/
-├── linux/
-│   └── mongo-api          # Linux (amd64)
-├── mac/
-│   └── mongo-api          # macOS (amd64)
-└── windows/
-    └── mongo-api.exe      # Windows (amd64)
-```
+This generates one executable per platform in the `bin` directory, named `mongo-db-api-<os>-<arch>-<timestamp>` (with `.exe` on Windows).
 
 ### Building Manually (Single Target)
 
@@ -104,13 +107,21 @@ GOOS=windows GOARCH=amd64 go build -o bin/windows/mongo-api.exe
 
 ## Configuration
 
-Create a `.env` file in the project root:
+Create a `.env` file in the project root, in the working directory or next to the executable. The first one found is used.
+
+Settings missing from the file are read from environment variables of the same name. Without a file, set at least `MONGO_DB_HOST` in the environment.
+
+Put comments on their own line: text after a value becomes part of the value.
 
 ```env
+# Development mode: true disables authentication
+IS_DEV=false
+
 # API Configuration
 API_PORT=9777
 API_HOST=0.0.0.0
-API_KEY=""                    # Optional: Set to enable API key authentication
+# Optional: a master key next to the named keys
+API_KEY=""
 
 # MongoDB Connection
 MONGO_DB_HOST=localhost
@@ -121,21 +132,63 @@ MONGO_DB_USERNAME=admin
 MONGO_DB_PASSWORD=admin
 
 # Handler Options
-HANDLER_USE_TIMESTAMPS=true   # Auto-add created_at/updated_at
-HANDLER_DEBUG=true            # Enable debug logging
+# Auto-add created_at/updated_at
+HANDLER_USE_TIMESTAMPS=true
+# Enable debug logging
+HANDLER_DEBUG=true
 
 # Startup Options
 WAIT_FOR_MONGO_ON_BOOT=true
-WAIT_AT_BOOT=30               # Seconds to wait for MongoDB
+# Seconds to wait for MongoDB
+WAIT_AT_BOOT=30
 ```
 
 ### API Key Authentication
 
-When `API_KEY` is set, all requests must include the `api_key` header:
+Every request needs an API key, unless the app runs in development mode:
+
+```env
+# true disables authentication, false (the default) requires a key
+IS_DEV=true
+```
+
+Each client gets its own named key. Manage them with the `keys` command:
 
 ```bash
-curl -H "api_key: your-secret-key" http://localhost:9777/db/databases
+mongo-api keys add billing          # prints a new random key, once
+mongo-api keys add old --key VALUE  # stores an existing key (at least 16 characters)
+mongo-api keys list
+mongo-api keys remove billing
+
+# from source
+go run . keys add billing
+
+# with Docker Compose
+docker-compose exec mongo-api-container ./mongo-api keys add billing
 ```
+
+Clients send the key in the `X-Api-Key` header:
+
+```bash
+curl -H "X-Api-Key: your-secret-key" http://localhost:9777/db/databases
+```
+
+- Keys are stored in `data/api_keys.json`, in the same directory as the `.env`. The file holds only SHA-256 hashes, so a lost key cannot be recovered: remove it and add a new one.
+- A running server picks up changes immediately.
+- `API_KEY` in the `.env` keeps working as an additional master key.
+
+### Rate Limiting
+
+```env
+# Requests per minute, 0 disables the limit
+RATE_LIMIT_PER_MINUTE=600
+# Requests that may arrive at once
+RATE_LIMIT_BURST=100
+```
+
+The limit applies to each API key separately. Requests without a valid key are counted per IP address. Clients over the limit receive a `429` with a `Retry-After` header (seconds).
+
+Behind a reverse proxy, set `TRUSTED_PROXIES` to its address, otherwise all clients share the address of the proxy. Counters are kept in memory: they reset on restart, and several instances count separately.
 
 ---
 
@@ -173,7 +226,7 @@ curl -H "api_key: your-secret-key" http://localhost:9777/db/databases
 | Parameter | Description | Example |
 |-----------|-------------|---------|
 | `page` | Page number (default: 1) | `page=2` |
-| `per_page` | Results per page (default: 10) | `per_page=25` |
+| `per_page` | Results per page (default: 10, maximum: 300) | `per_page=25` |
 | `query_and` | AND conditions | `query_and=status,=,active\|age,>,18` |
 | `query_or` | OR conditions | `query_or=role,=,admin\|role,=,moderator` |
 | `sort` | Sort order | `sort=[created_at:desc]` |
@@ -233,6 +286,8 @@ field1,operator1,value1|field2,operator2,value2|field3,operator3,value3
 ```
 
 **Important:** All conditions in `query_and` are combined with AND logic. All conditions in `query_or` are combined with OR logic.
+
+**Invalid conditions are rejected.** An unknown operator, a malformed condition or a badly encoded query string returns `400`, and nothing is executed. `update-where` and `delete-where` also require at least one condition; to match every document on purpose, use `query_and=_id,exists,true`.
 
 ### Step-by-Step Examples
 
@@ -371,6 +426,8 @@ query_and=status,in,[pending:processing:shipped]
 ```
 
 **Syntax:** `[value1:value2:value3]` - Values separated by colons
+
+Quote a value that contains a colon: `["http://a.com":other]`. Quoted values are always strings.
 
 #### Example 9: Checking Field Existence
 
@@ -620,6 +677,8 @@ curl -X POST http://localhost:9777/db/myapp/users/insert \
   ]'
 ```
 
+An array is checked before anything is written. It is stored in batches, without a transaction: if the database fails midway, the error says how many documents were inserted. A request body can have up to 10 MB.
+
 ### Update by ID
 
 ```bash
@@ -813,6 +872,7 @@ go test ./driver -v   # Driver tests (86+ tests)
 | 400 | Bad Request (invalid input, missing payload) |
 | 401 | Unauthorized (invalid/missing API key) |
 | 404 | Not Found (document not found) |
+| 429 | Too Many Requests (rate limit exceeded) |
 | 500 | Internal Server Error (database connection, query error) |
 
 ---
@@ -823,14 +883,25 @@ go test ./driver -v   # Driver tests (86+ tests)
 mongo-db-api-go/
 ├── main.go              # Application entry point
 ├── api/
-│   └── api.go           # HTTP handlers and routing
+│   ├── api.go           # Starts the server
+│   ├── routes.go        # Router and route table
+│   ├── handler.go       # HTTP handlers
+│   ├── middleware.go    # API key check
+│   ├── ratelimit.go     # Rate limiting
+│   └── responses.go     # Response structures
+├── apikeys/
+│   └── store.go         # API key file
+├── cli/
+│   ├── root.go          # Command line (cobra)
+│   └── keys.go          # keys add, remove, list
+├── config/
+│   └── config.go        # Settings and their defaults
 ├── driver/
 │   ├── driver.go        # MongoDB operations (fluent API)
 │   ├── helpers.go       # Query parsing, type conversion
 │   ├── types.go         # Data structures
 │   └── om.go            # Ordered map utilities
-├── responses/
-│   └── responses.go     # Response structures
+├── Makefile             # Build, test, key and Docker shortcuts
 ├── docker-compose.yml   # Docker configuration
 └── Dockerfile           # Container build
 ```
