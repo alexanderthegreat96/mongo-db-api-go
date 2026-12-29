@@ -18,7 +18,6 @@ main
 
 # Dependency directories
 /vendor/
-/go.sum
 
 # Log files
 *.log
@@ -26,4 +25,14 @@ main
 # Environment files
 .env
 
+# Test coverage
+coverage.out
+coverage.html
+
+# API keys
+api_keys.json*
+.api_keys-*
+
 testing/
+.claude/
+claude/

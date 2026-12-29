@@ -1,0 +1,9 @@
+.git
+.idea
+.vscode
+.env
+bin
+*.log
+Dockerfile
+docker-compose.yml
+data

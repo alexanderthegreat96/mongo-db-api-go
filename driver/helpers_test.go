@@ -223,6 +223,7 @@ func TestParseQuery(t *testing.T) {
 		checkLen int
 		checkKey string
 		checkOp  string
+		wantErr  bool
 	}{
 		{
 			name:     "Simple equality query",
@@ -265,22 +266,27 @@ func TestParseQuery(t *testing.T) {
 			checkOp:  ">",
 		},
 		{
-			name:     "Invalid operator ignored",
+			name:     "Invalid operator rejected",
 			input:    "name,invalid_op,test",
 			autoConv: true,
 			checkLen: 0,
+			wantErr:  true,
 		},
 		{
-			name:     "Wrong parts count ignored",
+			name:     "Wrong parts count rejected",
 			input:    "name,test",
 			autoConv: true,
 			checkLen: 0,
+			wantErr:  true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := ParseQuery(tt.input, tt.autoConv)
+			result, err := ParseQuery(tt.input, tt.autoConv)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("expected error=%v, got %v", tt.wantErr, err)
+			}
 			if len(result) != tt.checkLen {
 				t.Errorf("expected %d parsed queries, got %d", tt.checkLen, len(result))
 			}

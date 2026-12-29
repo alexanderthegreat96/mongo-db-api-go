@@ -97,31 +97,13 @@ func TestMongoDBHandler_Pagination(t *testing.T) {
 	}
 
 	handler.PerPage(500)
-	if handler.perPage != 20 {
-		t.Errorf("expected perPage unchanged when > 300, got %d", handler.perPage)
+	if handler.perPage != 300 {
+		t.Errorf("expected perPage capped at 300, got %d", handler.perPage)
 	}
 
 	handler.PerPage(0)
-	if handler.perPage != 20 {
+	if handler.perPage != 300 {
 		t.Errorf("expected perPage unchanged when <= 0, got %d", handler.perPage)
-	}
-}
-
-func TestMongoDBHandler_ChunkSlice(t *testing.T) {
-	data := make([]map[string]any, 350)
-	for i := 0; i < 350; i++ {
-		data[i] = map[string]any{"id": i}
-	}
-
-	chunks := chunkSlice(data, 300)
-	if len(chunks) != 2 {
-		t.Errorf("expected 2 chunks, got %d", len(chunks))
-	}
-	if len(chunks[0]) != 300 {
-		t.Errorf("expected first chunk size 300, got %d", len(chunks[0]))
-	}
-	if len(chunks[1]) != 50 {
-		t.Errorf("expected second chunk size 50, got %d", len(chunks[1]))
 	}
 }
 
@@ -354,8 +336,8 @@ func TestMongoDBHandler_InnerPagePerPage(t *testing.T) {
 	}
 
 	handler.InnerPerPage(500)
-	if handler.innerPerPage != 10 {
-		t.Errorf("expected innerPerPage clamped to 10, got %d", handler.innerPerPage)
+	if handler.innerPerPage != 300 {
+		t.Errorf("expected innerPerPage capped at 300, got %d", handler.innerPerPage)
 	}
 
 	handler.InnerPage(0)
@@ -736,5 +718,28 @@ func TestSortByDescDefault(t *testing.T) {
 	handler.SortBy("score", "invalid_order")
 	if handler.sort[0].Value != int32(-1) {
 		t.Errorf("expected default desc (-1) for invalid order, got %d", handler.sort[0].Value)
+	}
+}
+
+func TestInsertDocuments(t *testing.T) {
+	object := map[string]any{"a": 1}
+	for name, tt := range map[string]struct {
+		input    any
+		expected int
+		wantErr  bool
+	}{
+		"object":        {object, 1, false},
+		"array":         {[]any{object, object}, 2, false},
+		"typed array":   {[]map[string]any{object}, 1, false},
+		"empty array":   {[]any{}, 0, false},
+		"mixed array":   {[]any{object, "x"}, 0, true},
+		"null in array": {[]any{object, nil}, 0, true},
+		"text":          {"x", 0, true},
+		"null":          {nil, 0, true},
+	} {
+		documents, err := insertDocuments(tt.input)
+		if len(documents) != tt.expected || (err != nil) != tt.wantErr {
+			t.Errorf("%s: got %d documents, %v", name, len(documents), err)
+		}
 	}
 }
